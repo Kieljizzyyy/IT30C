@@ -1,15 +1,10 @@
-
 <?php
-// ==========================================================
-// AGRICOOP - MEMBER PROFILE MANAGEMENT
-// ==========================================================
-
 require_once __DIR__ . '/auth.php';
 require_role('member');
 
-$user_id = $_SESSION['user_id'] ?? null;
+$user_id = (int)($_SESSION['user_id'] ?? 0);
 
-if (!$user_id) {
+if ($user_id <= 0) {
     header('Location: logout.php');
     exit();
 }
@@ -17,25 +12,19 @@ if (!$user_id) {
 $successMessage = '';
 $errorMessage = '';
 
-// ==========================================================
-// HANDLE PROFILE AND PASSWORD UPDATES
-// ==========================================================
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     csrf_check();
 
     $action = $_POST['action'] ?? '';
 
-    // ------------------------------------------------------
     // UPDATE PROFILE
-    // ------------------------------------------------------
-
     if ($action === 'update_profile') {
 
         $fullName = trim($_POST['full_name'] ?? '');
         $email = trim($_POST['email'] ?? '');
         $contact = trim($_POST['contact'] ?? '');
+        $farmLocation = trim($_POST['farm_location'] ?? '');
 
         if ($fullName === '' || $email === '' || $contact === '') {
             $errorMessage = "Full Name, Email, and Phone Number are required.";
@@ -46,45 +35,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
 
             try {
-                $conn->begin_transaction();
-
-                // Update email in users table
                 $stmtUser = $conn->prepare("
                     UPDATE users
-                    SET email = ?
+                    SET full_name = ?,
+                        email = ?,
+                        contact = ?,
+                        farm_location = ?
                     WHERE user_id = ?
+                      AND role = 'member'
                 ");
 
-                $stmtUser->bind_param("si", $email, $user_id);
-                $stmtUser->execute();
-
-                // Update member information
-                $stmtMember = $conn->prepare("
-                    UPDATE members
-                    SET member_name = ?, contact = ?
-                    WHERE user_id = ?
-                ");
-
-                $stmtMember->bind_param(
-                    "ssi",
+                $stmtUser->bind_param(
+                    "ssssi",
                     $fullName,
+                    $email,
                     $contact,
+                    $farmLocation,
                     $user_id
                 );
 
-                $stmtMember->execute();
+                $stmtUser->execute();
+                $stmtUser->close();
 
-                $conn->commit();
-
-                // Update session information
                 $_SESSION['member_name'] = $fullName;
+                $_SESSION['name'] = $fullName;
                 $_SESSION['email'] = $email;
 
                 $successMessage = "Your profile has been updated successfully!";
 
             } catch (Throwable $e) {
-
-                $conn->rollback();
 
                 if ($e instanceof mysqli_sql_exception && $e->getCode() == 1062) {
                     $errorMessage = "This email address is already being used by another account.";
@@ -96,10 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // ------------------------------------------------------
     // CHANGE PASSWORD
-    // ------------------------------------------------------
-
     elseif ($action === 'change_password') {
 
         $currentPassword = $_POST['current_password'] ?? '';
@@ -125,11 +101,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
 
             try {
-                // Get the current password hash
                 $stmtPassword = $conn->prepare("
                     SELECT password_hash
                     FROM users
                     WHERE user_id = ?
+                      AND role = 'member'
                     LIMIT 1
                 ");
 
@@ -137,6 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtPassword->execute();
 
                 $passwordData = $stmtPassword->get_result()->fetch_assoc();
+                $stmtPassword->close();
 
                 if (!$passwordData || !password_verify(
                     $currentPassword,
@@ -147,17 +124,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 } else {
 
-                    // Hash the new password
                     $newPasswordHash = password_hash(
                         $newPassword,
                         PASSWORD_DEFAULT
                     );
 
-                    // Save the new password
                     $stmtUpdatePassword = $conn->prepare("
                         UPDATE users
                         SET password_hash = ?
                         WHERE user_id = ?
+                          AND role = 'member'
                     ");
 
                     $stmtUpdatePassword->bind_param(
@@ -167,6 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
 
                     $stmtUpdatePassword->execute();
+                    $stmtUpdatePassword->close();
 
                     $successMessage = "Your password has been changed successfully!";
                 }
@@ -180,23 +157,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ==========================================================
-// GET MEMBER PROFILE
-// ==========================================================
-
+// FETCH UPDATED MEMBER PROFILE
 $stmtProfile = $conn->prepare("
     SELECT
-        m.member_id,
-        m.member_name,
-        m.contact,
-        u.username,
-        u.email,
-        u.role,
-        u.status,
-        u.created_at AS joined_at
-    FROM members m
-    INNER JOIN users u ON m.user_id = u.user_id
-    WHERE m.user_id = ?
+        member_id,
+        full_name,
+        contact,
+        farm_location,
+        username,
+        email,
+        role,
+        status,
+        created_at AS joined_at
+    FROM users
+    WHERE user_id = ?
+      AND role = 'member'
     LIMIT 1
 ");
 
@@ -204,21 +179,22 @@ $stmtProfile->bind_param("i", $user_id);
 $stmtProfile->execute();
 
 $profile = $stmtProfile->get_result()->fetch_assoc();
+$stmtProfile->close();
 
 if (!$profile) {
     die("Member record not found.");
 }
 
-// Display name
-$nameParts = preg_split('/\s+/', trim($profile['member_name']));
+$nameParts = preg_split('/\s+/', trim($profile['full_name']))
+    ?: [$profile['full_name']];
 
 $shortName = count($nameParts) > 1
     ? mb_substr($nameParts[0], 0, 1) . '. ' . $nameParts[count($nameParts) - 1]
     : $nameParts[0];
 
-$farmLine = 'Cooperative member';
-
+$farmLine = $profile['farm_location'] ?: 'Cooperative member';
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -279,10 +255,6 @@ tailwind.config = {
 </head>
 
 <body class="bg-background text-on-surface font-body-md antialiased min-h-screen flex">
-
-<!-- =====================================================
-     SIDEBAR
-===================================================== -->
 
 <aside class="hidden md:flex w-64 h-screen flex-col justify-between p-4 flex-shrink-0 bg-surface-container-lowest border-r border-outline-variant fixed left-0 top-0 z-30">
 
@@ -358,7 +330,6 @@ tailwind.config = {
             </div>
         </div>
 
-        <!-- Logout: logout.php is beside this file -->
         <a href="logout.php"
            class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-error text-sm hover:bg-error-container/40 transition-colors">
 
@@ -368,10 +339,6 @@ tailwind.config = {
 
     </div>
 </aside>
-
-<!-- =====================================================
-     MAIN CONTENT
-===================================================== -->
 
 <div class="flex-1 md:ml-64 flex flex-col min-h-screen">
 
@@ -385,7 +352,7 @@ tailwind.config = {
 
         <div class="flex items-center gap-4">
             <span class="text-sm font-medium text-primary">
-                Logged in as: <?= e($profile['member_name']) ?>
+                Logged in as: <?= e($profile['full_name']) ?>
             </span>
         </div>
 
@@ -394,8 +361,6 @@ tailwind.config = {
     <main class="flex-1 p-6 md:p-8 space-y-8 max-w-7xl w-full mx-auto">
 
         <div class="space-y-8">
-
-            <!-- ALERT MESSAGES -->
 
             <?php if ($successMessage !== ''): ?>
                 <div class="p-4 bg-primary-fixed text-on-primary-fixed rounded-lg border border-primary/20 flex items-center gap-3">
@@ -410,8 +375,6 @@ tailwind.config = {
                     <div><?= e($errorMessage) ?></div>
                 </div>
             <?php endif; ?>
-
-            <!-- PAGE TITLE -->
 
             <div class="flex flex-col gap-1 pb-2">
 
@@ -429,8 +392,6 @@ tailwind.config = {
                 </p>
 
             </div>
-
-            <!-- MEMBER INFORMATION CARD -->
 
             <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-6 shadow-sm">
 
@@ -451,7 +412,7 @@ tailwind.config = {
                             <div class="flex items-center gap-3 flex-wrap">
 
                                 <h2 class="text-lg font-semibold text-on-surface">
-                                    <?= e($profile['member_name']) ?>
+                                    <?= e($profile['full_name']) ?>
                                 </h2>
 
                                 <span class="px-2 py-0.5 rounded text-xs uppercase font-semibold
@@ -496,10 +457,6 @@ tailwind.config = {
 
             </div>
 
-            <!-- =================================================
-                 PERSONAL AND CONTACT INFORMATION
-            ================================================== -->
-
             <form method="POST" action="User_Profile.php"
                   class="bg-surface-container-lowest border border-outline-variant rounded-xl divide-y divide-outline-variant">
 
@@ -532,7 +489,7 @@ tailwind.config = {
                                 name="full_name"
                                 class="w-full h-11 px-3.5 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
                                 type="text"
-                                value="<?= e($profile['member_name']) ?>"
+                                value="<?= e($profile['full_name']) ?>"
                                 required
                             >
                         </div>
@@ -571,15 +528,12 @@ tailwind.config = {
                             </label>
 
                             <input
-                                class="w-full h-11 px-3.5 text-sm bg-surface-container-low border border-outline-variant rounded-lg text-on-surface"
+                                name="farm_location"
+                                class="w-full h-11 px-3.5 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
                                 type="text"
-                                value="Not provided"
-                                disabled
-                            >
-
-                            <p class="text-xs text-outline mt-1">
-                                Farm location is not currently stored in your member database.
-                            </p>
+                                value="<?= e($profile['farm_location'] ?? '') ?>"
+                                placeholder="Enter your farm or home location"
+>
                         </div>
 
                     </div>
@@ -616,10 +570,6 @@ tailwind.config = {
 
             </form>
 
-            <!-- =================================================
-                 CHANGE PASSWORD
-            ================================================== -->
-
             <form method="POST" action="User_Profile.php"
                   class="bg-surface-container-lowest border border-outline-variant rounded-xl divide-y divide-outline-variant">
 
@@ -653,14 +603,26 @@ tailwind.config = {
                                 Current Password
                             </label>
 
-                            <input
-                                name="current_password"
-                                class="w-full h-11 px-3.5 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
-                                type="password"
-                                autocomplete="current-password"
-                                placeholder="Enter your current password"
-                                required
-                            >
+                            <div class="relative">
+                                <input
+                                    id="current_password"
+                                    name="current_password"
+                                    class="w-full h-11 px-3.5 pr-12 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
+                                    type="password"
+                                    autocomplete="current-password"
+                                    placeholder="Enter your current password"
+                                    required
+                                >
+
+                                <button
+                                    type="button"
+                                    onclick="togglePassword('current_password', 'eye_current')"
+                                    aria-label="Show or hide current password"
+                                    class="absolute right-3 top-1/2 -translate-y-1/2 text-outline hover:text-primary"
+                                >
+                                    <span id="eye_current" class="material-symbols-outlined">visibility</span>
+                                </button>
+                            </div>
 
                         </div>
 
@@ -670,15 +632,27 @@ tailwind.config = {
                                 New Password
                             </label>
 
-                            <input
-                                name="new_password"
-                                class="w-full h-11 px-3.5 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
-                                type="password"
-                                minlength="8"
-                                autocomplete="new-password"
-                                placeholder="Enter new password"
-                                required
-                            >
+                            <div class="relative">
+                                <input
+                                    id="new_password"
+                                    name="new_password"
+                                    class="w-full h-11 px-3.5 pr-12 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
+                                    type="password"
+                                    minlength="8"
+                                    autocomplete="new-password"
+                                    placeholder="Enter new password"
+                                    required
+                                >
+
+                                <button
+                                    type="button"
+                                    onclick="togglePassword('new_password', 'eye_new')"
+                                    aria-label="Show or hide new password"
+                                    class="absolute right-3 top-1/2 -translate-y-1/2 text-outline hover:text-primary"
+                                >
+                                    <span id="eye_new" class="material-symbols-outlined">visibility</span>
+                                </button>
+                            </div>
 
                             <p class="text-xs text-outline mt-1">
                                 Minimum of 8 characters.
@@ -692,15 +666,27 @@ tailwind.config = {
                                 Confirm New Password
                             </label>
 
-                            <input
-                                name="confirm_password"
-                                class="w-full h-11 px-3.5 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
-                                type="password"
-                                minlength="8"
-                                autocomplete="new-password"
-                                placeholder="Confirm your new password"
-                                required
-                            >
+                            <div class="relative">
+                                <input
+                                    id="confirm_password"
+                                    name="confirm_password"
+                                    class="w-full h-11 px-3.5 pr-12 text-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface focus:outline-none focus:border-primary"
+                                    type="password"
+                                    minlength="8"
+                                    autocomplete="new-password"
+                                    placeholder="Confirm your new password"
+                                    required
+                                >
+
+                                <button
+                                    type="button"
+                                    onclick="togglePassword('confirm_password', 'eye_confirm')"
+                                    aria-label="Show or hide confirm password"
+                                    class="absolute right-3 top-1/2 -translate-y-1/2 text-outline hover:text-primary"
+                                >
+                                    <span id="eye_confirm" class="material-symbols-outlined">visibility</span>
+                                </button>
+                            </div>
 
                         </div>
 
@@ -742,6 +728,21 @@ tailwind.config = {
     </main>
 
 </div>
+
+<script>
+function togglePassword(inputId, iconId) {
+    const input = document.getElementById(inputId);
+    const icon = document.getElementById(iconId);
+
+    if (input.type === "password") {
+        input.type = "text";
+        icon.textContent = "visibility_off";
+    } else {
+        input.type = "password";
+        icon.textContent = "visibility";
+    }
+}
+</script>
 
 </body>
 </html>
