@@ -1,46 +1,42 @@
-
 <?php
-// ==========================================================
-// AGRICOOP - MEMBER DASHBOARD
-// ==========================================================
-
 require_once __DIR__ . '/auth.php';
 require_role('member');
 
-$memberId = $_SESSION['member_id'] ?? '';
+$userId = (int)($_SESSION['user_id'] ?? 0);
 
-if ($memberId === '') {
+if ($userId <= 0) {
     header('Location: logout.php');
     exit();
 }
 
-// ==========================================================
 // MEMBER INFORMATION
-// ==========================================================
 
 $memberStmt = $conn->prepare("
     SELECT
-        m.member_id,
-        m.member_name,
-        m.contact,
-        u.status
-    FROM members m
-    INNER JOIN users u ON u.user_id = m.user_id
-    WHERE m.member_id = ?
+        user_id,
+        member_id,
+        full_name,
+        contact,
+        farm_location,
+        status
+    FROM users
+    WHERE user_id = ?
+      AND role = 'member'
     LIMIT 1
 ");
 
-$memberStmt->bind_param('s', $memberId);
+$memberStmt->bind_param('i', $userId);
 $memberStmt->execute();
 
 $member = $memberStmt->get_result()->fetch_assoc();
+$memberStmt->close();
 
 if (!$member || $member['status'] !== 'active') {
     header('Location: logout.php');
     exit();
 }
 
-$nameParts = preg_split('/\s+/', trim($member['member_name'])) ?: [$member['member_name']];
+$nameParts = preg_split('/\s+/', trim($member['full_name'])) ?: [$member['full_name']];
 
 $firstName = $nameParts[0];
 
@@ -48,21 +44,19 @@ $shortName = count($nameParts) > 1
     ? mb_substr($nameParts[0], 0, 1) . '. ' . $nameParts[count($nameParts) - 1]
     : $nameParts[0];
 
-$farmLine = 'Cooperative member';
+$farmLine = $member['farm_location'] ?: 'Cooperative member';
 
-// ==========================================================
 // AVAILABLE EQUIPMENT
-// ==========================================================
 
 $yard = $conn->query("
     SELECT COUNT(*) AS available
-    FROM equipment_units u
-    WHERE u.condition_status = 'good'
+    FROM equipment e
+    WHERE e.condition_status = 'good'
       AND NOT EXISTS (
         SELECT 1
         FROM rental_items ri
         JOIN rentals r ON r.rental_ref = ri.rental_ref
-        WHERE ri.equipment_code = u.equipment_code
+        WHERE ri.equipment_code = e.equipment_code
           AND ri.item_status IN ('reserved', 'issued')
           AND r.rental_status IN ('pending', 'approved', 'issued')
           AND r.pickup_date <= CURDATE()
@@ -72,25 +66,22 @@ $yard = $conn->query("
 
 $availableUnits = (int)($yard['available'] ?? 0);
 
-// ==========================================================
 // ACTIVE RESERVATIONS
-// ==========================================================
 
 $activeStmt = $conn->prepare("
     SELECT COUNT(*) AS n
     FROM rentals
-    WHERE member_id = ?
+    WHERE user_id = ?
       AND rental_status IN ('pending', 'approved', 'issued')
 ");
 
-$activeStmt->bind_param('s', $memberId);
+$activeStmt->bind_param('i', $userId);
 $activeStmt->execute();
 
 $activeCount = (int)$activeStmt->get_result()->fetch_assoc()['n'];
+$activeStmt->close();
 
-// ==========================================================
 // RECENT BOOKINGS AND SEARCH
-// ==========================================================
 
 $q = trim($_GET['q'] ?? '');
 
@@ -100,23 +91,23 @@ $bookingSql = "
         r.pickup_date,
         r.due_date,
         r.rental_status,
-        t.type_name,
-        t.icon,
+        e.equipment_name,
+        e.equipment_type,
         ri.equipment_code
     FROM rentals r
     JOIN rental_items ri ON ri.rental_ref = r.rental_ref
-    JOIN equipment_units u ON u.equipment_code = ri.equipment_code
-    JOIN equipment_types t ON t.type_id = u.type_id
-    WHERE r.member_id = ?
+    JOIN equipment e ON e.equipment_code = ri.equipment_code
+    WHERE r.user_id = ?
 ";
 
-$bookingTypes = 's';
-$bookingParams = [$memberId];
+$bookingTypes = 'i';
+$bookingParams = [$userId];
 
 if ($q !== '') {
     $bookingSql .= "
         AND (
-            t.type_name LIKE ?
+            e.equipment_name LIKE ?
+            OR e.equipment_type LIKE ?
             OR ri.equipment_code LIKE ?
             OR r.rental_ref LIKE ?
         )
@@ -124,9 +115,9 @@ if ($q !== '') {
 
     $like = '%' . $q . '%';
 
-    $bookingTypes .= 'sss';
+    $bookingTypes .= 'ssss';
 
-    array_push($bookingParams, $like, $like, $like);
+    array_push($bookingParams, $like, $like, $like, $like);
 }
 
 $bookingSql .= "
@@ -136,9 +127,7 @@ $bookingSql .= "
 
 $bookings = q_all($conn, $bookingSql, $bookingTypes, $bookingParams);
 
-// ==========================================================
 // STATUS BADGE
-// ==========================================================
 
 function dash_badge(string $status): string {
 
@@ -189,9 +178,7 @@ function dash_badge(string $status): string {
         . '</span>';
 }
 
-// ==========================================================
 // DATE RANGE FORMAT
-// ==========================================================
 
 function dash_range(string $from, string $to): string {
 
@@ -204,8 +191,8 @@ function dash_range(string $from, string $to): string {
 
     return date($fmt, $a) . ' – ' . date($fmt, $b);
 }
-
 ?>
+
 
 <!DOCTYPE html>
 <html lang="en">
@@ -457,26 +444,7 @@ body {
 
         <!-- SEARCH -->
 
-        <div class="flex items-center gap-4">
-
-            <form method="get" action="UserDashboard.php" class="relative w-64 md:w-80">
-
-                <input
-                    name="q"
-                    value="<?= e($q) ?>"
-                    class="w-full pl-9 pr-3 py-2 text-sm bg-background rounded-lg border border-outline-variant focus:outline-none focus:border-primary text-on-surface"
-                    placeholder="Search equipment or ID..."
-                    type="search"
-                >
-
-                <span class="material-symbols-outlined absolute left-2.5 top-2.5 text-on-surface-variant text-lg">
-                    search
-                </span>
-
-            </form>
-
-        </div>
-
+        
     </header>
 
     <!-- PAGE CONTENT -->
@@ -731,9 +699,7 @@ body {
 
                         <?php foreach ($bookings as $booking):
 
-                            $icon = preg_match('/^[a-z0-9_]+$/', (string)($booking['icon'] ?? ''))
-                                ? $booking['icon']
-                                : 'agriculture';
+                            $icon = 'agriculture';
 
                         ?>
 
@@ -752,7 +718,7 @@ body {
                                     <div>
 
                                         <h4 class="font-semibold text-on-surface text-base">
-                                            <?= e($booking['type_name']) ?>
+                                            <?= e($booking['equipment_name']) ?>
                                         </h4>
 
                                         <p class="text-xs text-on-surface-variant mt-1">
