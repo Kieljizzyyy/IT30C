@@ -1,4 +1,3 @@
-
 <?php
 // ==========================================================
 // AGRICOOP - MEMBER RESERVATIONS
@@ -7,9 +6,9 @@
 require_once __DIR__ . '/auth.php';
 require_role('member');
 
-$memberId = $_SESSION['member_id'] ?? '';
+$userId = (int)($_SESSION['user_id'] ?? 0);
 
-if ($memberId === '') {
+if ($userId <= 0) {
     header('Location: logout.php');
     exit();
 }
@@ -20,33 +19,36 @@ if ($memberId === '') {
 
 $memberStmt = $conn->prepare("
     SELECT
-        m.member_id,
-        m.member_name,
-        m.contact,
-        u.status
-    FROM members m
-    INNER JOIN users u ON u.user_id = m.user_id
-    WHERE m.member_id = ?
+        user_id,
+        member_id,
+        full_name,
+        contact,
+        farm_location,
+        status
+    FROM users
+    WHERE user_id = ?
+      AND role = 'member'
     LIMIT 1
 ");
 
-$memberStmt->bind_param('s', $memberId);
+$memberStmt->bind_param('i', $userId);
 $memberStmt->execute();
 
 $member = $memberStmt->get_result()->fetch_assoc();
+$memberStmt->close();
 
 if (!$member || $member['status'] !== 'active') {
     header('Location: logout.php');
     exit();
 }
 
-$nameParts = preg_split('/\s+/', trim($member['member_name'])) ?: [$member['member_name']];
+$nameParts = preg_split('/\s+/', trim($member['full_name'])) ?: [$member['full_name']];
 
 $shortName = count($nameParts) > 1
     ? mb_substr($nameParts[0], 0, 1) . '. ' . $nameParts[count($nameParts) - 1]
     : $nameParts[0];
 
-$farmLine = 'Cooperative member';
+$farmLine = $member['farm_location'] ?: 'Cooperative member';
 
 
 // ==========================================================
@@ -95,11 +97,11 @@ if (
         SELECT rental_status
         FROM rentals
         WHERE rental_ref = ?
-          AND member_id = ?
+          AND user_id = ?
         LIMIT 1
     ");
 
-    $own->bind_param('ss', $ref, $memberId);
+    $own->bind_param('si', $ref, $userId);
     $own->execute();
 
     $row = $own->get_result()->fetch_assoc();
@@ -122,11 +124,11 @@ if (
                 UPDATE rentals
                 SET rental_status = 'cancelled'
                 WHERE rental_ref = ?
-                  AND member_id = ?
+                  AND user_id = ?
                   AND rental_status IN ('pending', 'approved')
             ");
 
-            $up->bind_param('ss', $ref, $memberId);
+            $up->bind_param('si', $ref, $userId);
             $up->execute();
 
             $items = $conn->prepare("
@@ -171,16 +173,16 @@ if (
 // ==========================================================
 
 function reservation_scope(
-    string $memberId,
+    int $userId,
     string $month,
     string $q,
     string $status
 ): array {
 
-    $sql = " WHERE r.member_id = ?";
+    $sql = " WHERE r.user_id = ?";
 
-    $types = 's';
-    $params = [$memberId];
+    $types = 'i';
+    $params = [$userId];
 
     if ($month !== '') {
 
@@ -205,13 +207,11 @@ function reservation_scope(
                 OR EXISTS (
                     SELECT 1
                     FROM rental_items ri
-                    JOIN equipment_units u
-                        ON u.equipment_code = ri.equipment_code
-                    JOIN equipment_types t
-                        ON t.type_id = u.type_id
+                    JOIN equipment eq
+                        ON eq.equipment_code = ri.equipment_code
                     WHERE ri.rental_ref = r.rental_ref
                     AND (
-                        t.type_name LIKE ?
+                        eq.equipment_name LIKE ?
                         OR ri.equipment_code LIKE ?
                     )
                 )
@@ -245,7 +245,7 @@ function reservation_scope(
 // ==========================================================
 
 [$countSql, $countTypes, $countParams] = reservation_scope(
-    $memberId,
+    $userId,
     $filters['month'],
     $filters['q'],
     'all'
@@ -271,7 +271,7 @@ $counts = q_all(
 // ==========================================================
 
 [$listSql, $listTypes, $listParams] = reservation_scope(
-    $memberId,
+    $userId,
     $filters['month'],
     $filters['q'],
     $filters['status']
@@ -314,17 +314,16 @@ if (!empty($refs)) {
         SELECT
             ri.rental_ref,
             ri.equipment_code,
-            t.type_name,
-            t.icon,
+            eq.equipment_name,
+            eq.equipment_type,
+            eq.category,
             ri.daily_rate_at_booking,
             ri.late_fee,
             ri.item_status,
             ri.actual_return_date
         FROM rental_items ri
-        JOIN equipment_units u
-            ON u.equipment_code = ri.equipment_code
-        JOIN equipment_types t
-            ON t.type_id = u.type_id
+        JOIN equipment eq
+            ON eq.equipment_code = ri.equipment_code
         WHERE ri.rental_ref IN ($in)
         ORDER BY ri.rental_item_id
     ");
@@ -1000,7 +999,7 @@ body {
 
                                     <div class="font-semibold text-on-background">
 
-                                        <?= e($firstItem['type_name'] ?? 'Multiple Items') ?>
+                                        <?= e($firstItem['equipment_name'] ?? 'Multiple Items') ?>
 
                                     </div>
 
