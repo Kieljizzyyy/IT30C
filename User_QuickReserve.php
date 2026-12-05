@@ -1,4 +1,3 @@
-
 <?php
 // ==========================================================
 // AGRICOOP - MEMBER QUICK RESERVATION
@@ -7,50 +6,38 @@
 require_once __DIR__ . '/auth.php';
 require_role('member');
 
-$userId = $_SESSION['user_id'] ?? null;
-$memberId = $_SESSION['member_id'] ?? '';
+$userId = (int)($_SESSION['user_id'] ?? 0);
+
+if ($userId <= 0) {
+    header('Location: logout.php');
+    exit();
+}
 
 
 // ==========================================================
 // MEMBER INFORMATION
+// (members now live in the users table, role = 'member')
 // ==========================================================
 
 $stmtMember = $conn->prepare("
     SELECT
-        m.member_id,
-        m.member_name,
-        m.contact,
-        u.status
-    FROM members m
-    INNER JOIN users u ON u.user_id = m.user_id
-    WHERE m.member_id = ?
+        user_id,
+        member_id,
+        full_name,
+        contact,
+        farm_location,
+        status
+    FROM users
+    WHERE user_id = ?
+      AND role = 'member'
     LIMIT 1
 ");
 
-$stmtMember->bind_param('s', $memberId);
+$stmtMember->bind_param('i', $userId);
 $stmtMember->execute();
 
 $currentMember = $stmtMember->get_result()->fetch_assoc();
-
-if (!$currentMember && $userId) {
-
-    $stmtMember = $conn->prepare("
-        SELECT
-            m.member_id,
-            m.member_name,
-            m.contact,
-            u.status
-        FROM members m
-        INNER JOIN users u ON u.user_id = m.user_id
-        WHERE m.user_id = ?
-        LIMIT 1
-    ");
-
-    $stmtMember->bind_param('i', $userId);
-    $stmtMember->execute();
-
-    $currentMember = $stmtMember->get_result()->fetch_assoc();
-}
+$stmtMember->close();
 
 if (
     !$currentMember ||
@@ -60,18 +47,16 @@ if (
     exit();
 }
 
-$memberId = $currentMember['member_id'];
-
 $nameParts = preg_split(
     '/\s+/',
-    trim($currentMember['member_name'])
-) ?: [$currentMember['member_name']];
+    trim($currentMember['full_name'])
+) ?: [$currentMember['full_name']];
 
 $shortName = count($nameParts) > 1
     ? mb_substr($nameParts[0], 0, 1) . '. ' . $nameParts[count($nameParts) - 1]
     : $nameParts[0];
 
-$farmLine = 'Cooperative member';
+$farmLine = $currentMember['farm_location'] ?: 'Cooperative member';
 
 
 // ==========================================================
@@ -82,20 +67,16 @@ $farmLine = 'Cooperative member';
 
 $sqlEquipment = "
     SELECT
-        et.type_id,
-        et.type_name,
-        et.description,
-        ec.category_name,
-        eu.equipment_code,
-        eu.daily_rate,
-        eu.condition_status
-    FROM equipment_types et
-    INNER JOIN equipment_categories ec
-        ON et.category_id = ec.category_id
-    INNER JOIN equipment_units eu
-        ON et.type_id = eu.type_id
-    WHERE eu.condition_status = 'good'
-    ORDER BY et.type_name ASC, eu.equipment_code ASC
+        equipment_code,
+        equipment_name,
+        category,
+        equipment_type,
+        description,
+        daily_rate,
+        condition_status
+    FROM equipment
+    WHERE condition_status = 'good'
+    ORDER BY equipment_name ASC, equipment_code ASC
 ";
 
 $resultEquip = $conn->query($sqlEquipment);
@@ -167,7 +148,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     equipment_code,
                     daily_rate,
                     condition_status
-                FROM equipment_units
+                FROM equipment
                 WHERE equipment_code = ?
                 LIMIT 1
                 FOR UPDATE
@@ -213,9 +194,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                   AND ri.item_status IN ('reserved', 'issued')
                   AND r.pickup_date <= ?
                   AND (
-                      ri.actual_return_date IS NULL
-                      OR ri.actual_return_date >= ?
-                  )
+                      CASE
+                          WHEN ri.item_status = 'issued'
+                          THEN COALESCE(ri.actual_return_date, '9999-12-31')
+                          ELSE r.due_date
+                      END
+                  ) >= ?
                 LIMIT 1
             ");
 
@@ -275,7 +259,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $insertRental = $conn->prepare("
                 INSERT INTO rentals (
                     rental_ref,
-                    member_id,
+                    user_id,
                     approved_by,
                     pickup_date,
                     due_date,
@@ -285,9 +269,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
 
             $insertRental->bind_param(
-                'ssss',
+                'siss',
                 $rentalRef,
-                $memberId,
+                $userId,
                 $pickupDate,
                 $dueDate
             );
@@ -353,6 +337,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // ==========================================================
 // INITIAL DATE VALUES
 // ==========================================================
+
+$preselected = trim($_POST['equipment_code'] ?? ($_GET['equipment'] ?? ''));
 
 $defaultPickup = date('Y-m-d', strtotime('+1 day'));
 $defaultDue = date('Y-m-d', strtotime('+4 days'));
@@ -623,7 +609,7 @@ body {
         <div class="flex items-center gap-4">
 
             <span class="text-sm font-medium text-primary">
-                Logged in as: <?= e($currentMember['member_name']) ?>
+                Logged in as: <?= e($currentMember['full_name']) ?>
             </span>
 
         </div>
@@ -804,14 +790,15 @@ body {
 
                                     <option
                                         value="<?= e($item['equipment_code']) ?>"
-                                        data-name="<?= e($item['type_name']) ?>"
-                                        data-cat="<?= e($item['category_name']) ?>"
+                                        data-name="<?= e($item['equipment_name']) ?>"
+                                        data-cat="<?= e($item['category']) ?>"
                                         data-rate="<?= e($item['daily_rate']) ?>"
                                         data-tag="<?= e($item['equipment_code']) ?>"
-                                        data-status="<?= e($item['condition_status']) ?>">
+                                        data-status="<?= e($item['condition_status']) ?>"
+                                        <?= $preselected === $item['equipment_code'] ? 'selected' : '' ?>>
 
-                                        <?= e($item['type_name']) ?>
-                                        (Unit: <?= e($item['equipment_code']) ?>)
+                                        <?= e($item['equipment_name']) ?>
+                                        (<?= e($item['equipment_code']) ?>)
                                         — ₱<?= number_format((float)$item['daily_rate'], 2) ?>/day
 
                                     </option>
